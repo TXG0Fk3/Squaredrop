@@ -1,6 +1,8 @@
 import base64
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -47,6 +49,20 @@ class TestSquaredropHelpers(unittest.TestCase):
             f1.write_text("hi", encoding="utf-8")
             raw = f"# comment\nfile://{str(f1).replace(' ', '%20')}\n/nonexistent/nope\n{tmp}\n"
             self.assertEqual(squaredrop.parse_local_refs(raw), [str(f1), tmp])
+
+    def test_cleanup_stale_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_file = Path(tmp) / "old.png"
+            fresh_file = Path(tmp) / "fresh.png"
+            old_file.write_bytes(b"old")
+            fresh_file.write_bytes(b"fresh")
+            old_mtime = time.time() - 7200
+            os.utime(old_file, (old_mtime, old_mtime))
+
+            removed = squaredrop.cleanup_stale_files(tmp, max_age_sec=3600.0)
+            self.assertEqual(removed, 1)
+            self.assertFalse(old_file.exists())
+            self.assertTrue(fresh_file.exists())
 
 
 if __name__ == "__main__":

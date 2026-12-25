@@ -177,6 +177,23 @@ def parse_local_refs(raw: str) -> list[str]:
     return paths
 
 
+def cleanup_stale_files(directory: str, max_age_sec: float = 3600.0) -> int:
+    removed = 0
+    cutoff = time.time() - max_age_sec
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return 0
+    for entry in entries:
+        try:
+            if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                os.remove(entry.path)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def notify(summary: str, body: str, urgency: str = "low", timeout_ms: int = 2500) -> None:
     dunstify = shutil.which("dunstify")
     if dunstify:
@@ -495,21 +512,13 @@ def run_gui(argv: list[str]) -> int:
             self.temp_files: set[str] = set()
             self.keep_mode = True
             self._held = False
+            self._quit_timer_id: int | None = None
             self._runtime_dir = os.path.join(
                 os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
                 "squaredrop",
             )
             os.makedirs(self._runtime_dir, exist_ok=True)
-            self.connect("shutdown", self._on_shutdown)
-
-        def _on_shutdown(self, *_args) -> None:
-            for p in list(self.temp_files):
-                try:
-                    if os.path.isfile(p):
-                        os.remove(p)
-                except OSError:
-                    pass
-            self.temp_files.clear()
+            cleanup_stale_files(self._runtime_dir)
 
         def _set_held(self, want_hold: bool) -> None:
             if want_hold and not self._held:
@@ -518,6 +527,22 @@ def run_gui(argv: list[str]) -> int:
             elif not want_hold and self._held:
                 self.release()
                 self._held = False
+
+        def _schedule_delayed_quit(self, delay_ms: int = 300) -> None:
+            if self._quit_timer_id is not None:
+                GLib.source_remove(self._quit_timer_id)
+                self._quit_timer_id = None
+            if self.win is not None:
+                self.win.set_visible(False)
+            self._set_held(True)
+
+            def _do_quit() -> bool:
+                self._quit_timer_id = None
+                self._set_held(False)
+                self.quit()
+                return False
+
+            self._quit_timer_id = GLib.timeout_add(delay_ms, _do_quit)
 
         def do_startup(self) -> None:
             Gtk.Application.do_startup(self)
@@ -532,6 +557,9 @@ def run_gui(argv: list[str]) -> int:
                 )
 
         def do_activate(self) -> None:
+            if self._quit_timer_id is not None:
+                GLib.source_remove(self._quit_timer_id)
+                self._quit_timer_id = None
             self._ensure_window()
             assert self.win is not None
             self._set_held(False)
@@ -1044,31 +1072,33 @@ def run_gui(argv: list[str]) -> int:
                 self._refresh_ui()
             return added
 
-        def remove_item(self, item: StagedItem, close_if_empty: bool = False) -> None:
+        def remove_item(
+            self,
+            item: StagedItem,
+            close_if_empty: bool = False,
+            delete_temp: bool = True,
+        ) -> None:
             if item in self.items:
                 self.items.remove(item)
             if item.path in self.temp_files:
                 self.temp_files.discard(item.path)
-                try:
-                    if os.path.isfile(item.path):
-                        os.remove(item.path)
-                except OSError:
-                    pass
+                if delete_temp:
+                    with contextlib.suppress(OSError):
+                        if os.path.isfile(item.path):
+                            os.remove(item.path)
             if close_if_empty and not self.items:
-                self._set_held(False)
-                self.quit()
+                self._schedule_delayed_quit()
                 return
             self._refresh_ui()
 
-        def clear_items(self) -> None:
+        def clear_items(self, delete_temp: bool = True) -> None:
             for item in list(self.items):
                 if item.path in self.temp_files:
                     self.temp_files.discard(item.path)
-                    try:
-                        if os.path.isfile(item.path):
-                            os.remove(item.path)
-                    except OSError:
-                        pass
+                    if delete_temp:
+                        with contextlib.suppress(OSError):
+                            if os.path.isfile(item.path):
+                                os.remove(item.path)
             self.items.clear()
             self._refresh_ui()
 
@@ -1248,9 +1278,8 @@ def run_gui(argv: list[str]) -> int:
 
         def _on_drag_all_end(self, cancelled: bool) -> None:
             if not cancelled and not self.keep_mode:
-                self.clear_items()
-                self._set_held(False)
-                self.quit()
+                self.clear_items(delete_temp=False)
+                self._schedule_delayed_quit()
 
         def _refresh_ui(self) -> None:
             count = len(self.items)
@@ -1306,7 +1335,7 @@ def run_gui(argv: list[str]) -> int:
 
             def on_end(_src, _drag, _delete_data):
                 if not drag_state["cancelled"] and not self.keep_mode:
-                    self.remove_item(item, close_if_empty=True)
+                    self.remove_item(item, close_if_empty=True, delete_temp=False)
 
             drag.connect("prepare", on_prepare)
             drag.connect("drag-begin", on_begin)
