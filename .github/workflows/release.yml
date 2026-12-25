@@ -1,0 +1,134 @@
+name: Continuous Release
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run Test Suite (Release Gating)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+
+    steps:
+      - name: Initialize Arch Linux & Dependencies
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman -Syu --noconfirm base-devel git python python-gobject gtk4 gdk-pixbuf2 ruff desktop-file-utils
+          git config --global --add safe.directory '*'
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Compile Check & Ruff Lint
+        run: |
+          python3 -m py_compile src/squaredrop.py
+          ruff check src/ tests/
+
+      - name: Validate Desktop Entry
+        run: desktop-file-validate assets/dev.txg0fk3.Squaredrop.desktop
+
+      - name: Run Unit Tests
+        run: python3 -m unittest discover -s tests -v
+
+  release:
+    name: Build & Release (Arch Linux Environment)
+    needs: test
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+
+    steps:
+      - name: Initialize Arch Linux & Dependencies
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman -Syu --noconfirm base-devel sudo git python dpkg rpm-tools zstd
+          useradd user -G wheel && echo "user ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+          chown user -R ..
+          chown user -R /tmp
+          git config --global --add safe.directory '*'
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute Date-Based Version
+        id: versioning
+        run: |
+          DATE=$(date -u +'%Y.%m%d')
+          git fetch --tags --force || true
+
+          HIGHEST_NUM=0
+          for tag in $(git tag -l "v${DATE}.*"); do
+            NUM="${tag##*.}"
+            if [[ "$NUM" =~ ^[0-9]+$ ]]; then
+              if (( NUM > HIGHEST_NUM )); then
+                HIGHEST_NUM=$NUM
+              fi
+            fi
+          done
+
+          NEXT_NUM=$((HIGHEST_NUM + 1))
+          VERSION="v${DATE}.${NEXT_NUM}"
+          CLEAN_VERSION="${DATE}.${NEXT_NUM}"
+
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "CLEAN_VERSION=${CLEAN_VERSION}" >> "$GITHUB_ENV"
+          echo "Release Version: ${VERSION}"
+
+      - name: Build Packages
+        run: ./scripts/build-packages.sh
+
+      - name: Archive Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: squaredrop-${{ env.VERSION }}
+          path: dist/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: Squaredrop ${{ env.VERSION }}
+          body: |
+            ## Squaredrop ${{ env.VERSION }}
+
+            Automated release generated on push to `master`.
+
+            > [!CAUTION]
+            > **Vibecoded Project:** Squaredrop was vibecoded with Google Antigravity to burn free Christmas AI tokens and is shipped without manual code review.
+
+            ### Available Packages
+
+            | Distribution / Format | File | Installation Command |
+            | :--- | :--- | :--- |
+            | **Standalone Script** | [`squaredrop`](https://github.com/${{ github.repository }}/releases/download/${{ env.VERSION }}/squaredrop) | `chmod +x squaredrop && ./squaredrop` |
+            | **Arch Linux** | [`squaredrop-${{ env.CLEAN_VERSION }}-1-any.pkg.tar.zst`](https://github.com/${{ github.repository }}/releases/download/${{ env.VERSION }}/squaredrop-${{ env.CLEAN_VERSION }}-1-any.pkg.tar.zst) | `sudo pacman -U squaredrop-*.pkg.tar.zst` |
+            | **Debian / Ubuntu** | [`squaredrop_${{ env.CLEAN_VERSION }}_all.deb`](https://github.com/${{ github.repository }}/releases/download/${{ env.VERSION }}/squaredrop_${{ env.CLEAN_VERSION }}_all.deb) | `sudo apt install ./squaredrop_*.deb` |
+            | **Fedora / RPM** | [`squaredrop-${{ env.CLEAN_VERSION }}-1.noarch.rpm`](https://github.com/${{ github.repository }}/releases/download/${{ env.VERSION }}/squaredrop-${{ env.CLEAN_VERSION }}-1.noarch.rpm) | `sudo dnf install ./squaredrop-*.rpm` |
+            | **Tarball Archive** | [`squaredrop-${{ env.VERSION }}-linux.tar.gz`](https://github.com/${{ github.repository }}/releases/download/${{ env.VERSION }}/squaredrop-${{ env.VERSION }}-linux.tar.gz) | `tar -xzf squaredrop-*.tar.gz && cd squaredrop-* && sudo ./install.sh` |
+            | **Nix / NixOS** | [`flake.nix`](https://github.com/${{ github.repository }}/blob/master/flake.nix) | `nix run github:${{ github.repository }}` |
+
+            ### Checksums
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+          files: dist/*
+          draft: false
+          prerelease: false

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Squaredrop
+GenericName=Drag-and-Drop Staging Shelf
+Comment=Monosquare floating drag-and-drop staging shelf for Wayland
+Exec=squaredrop --toggle
+Icon=dev.txg0fk3.Squaredrop
+Terminal=false
+Type=Application
+Categories=Utility;FileTools;GTK;
+StartupWMClass=dev.txg0fk3.Squaredrop
+Keywords=drag;drop;shelf;wayland;clipboard;files;
