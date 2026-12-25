@@ -86,7 +86,7 @@ package() {
 }
 EOF
 chown -R user:wheel "$ARCH_DIR"
-su -s /bin/bash user -c "cd '$ARCH_DIR' && makepkg -f --noconfirm"
+su -s /bin/bash user -c "cd '$ARCH_DIR' && makepkg -f -d --noconfirm"
 cp "$ARCH_DIR"/squaredrop-*.pkg.tar.zst "$DIST/"
 rm -rf "$ARCH_DIR"
 
